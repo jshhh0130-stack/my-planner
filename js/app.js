@@ -1,5 +1,5 @@
 // Daily Planner — 화면과 동작
-import { store, LocalBackend, COLORS, isEmptyDay, weekDaysOf } from './store.js';
+import { store, LocalBackend, COLORS, isEmptyDay, weekDaysOf, TRASH_DAYS, HIST_MAX } from './store.js';
 import { firebaseConfig } from './firebase-config.js';
 import { gcal, scriptCode, newKey, gcalErrorText, safeColor, STALE_MS } from './gcal.js';
 import {
@@ -28,6 +28,7 @@ const I = {
   memo: svg('<path d="M5.5 4h13v11.5L14 20H5.5z"/><path d="M14 20v-4.5h4.5M8.5 8.5h7M8.5 12h4"/>'),
   search: svg('<circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/>'),
   trash: svg('<path d="M5 7h14M10 7V5h4v2M7 7l1 13h8l1-13"/>'),
+  clock: svg('<circle cx="12" cy="12" r="8"/><path d="M12 8v4.5l3 2"/>'),
   down: svg('<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>'),
   repeat: svg('<path d="M4.5 11V9.5a4 4 0 014-4H18M15 2.5l3 3-3 3M19.5 13v1.5a4 4 0 01-4 4H6M9 21.5l-3-3 3-3"/>'),
   pen: svg('<path d="M4 20l1.2-4.6L15.6 5a2.1 2.1 0 013 3L8.2 18.4z"/><path d="M13.8 6.8l3 3"/>'),
@@ -115,12 +116,22 @@ function setDraft(k, v) {
   try { v ? localStorage.setItem(`draft:${k}`, v) : localStorage.removeItem(`draft:${k}`); } catch { /* 무시 */ }
 }
 
-function toast(msg) {
+// undo: 넘겨주면 알림에 "되돌리기" 버튼이 붙고, 조금 더 오래 보임
+function toast(msg, undo) {
   const t = document.getElementById('toast');
   t.textContent = msg;
+  t.classList.toggle('has-act', !!undo);
+  if (undo) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'toast-act';
+    b.textContent = '되돌리기';
+    b.onclick = () => { t.classList.remove('show'); undo(); };
+    t.appendChild(b);
+  }
   t.classList.add('show');
   clearTimeout(toast.timer);
-  toast.timer = setTimeout(() => t.classList.remove('show'), 2300);
+  toast.timer = setTimeout(() => t.classList.remove('show'), undo ? 6000 : 2300);
 }
 
 function focusEl(el) {
@@ -279,7 +290,7 @@ function todayHTML() {
       </ul>
     </section>
     <section class="col col-memo">
-      <h3 class="label">메모<small>글 · 사진 · 지난 메모까지 이어서</small><button class="mini ${S.memoSearch ? 'on' : ''}" data-act="memo-search" title="메모에서 찾기">${I.search}찾기</button></h3>
+      <h3 class="label">메모<small>글 · 사진 · 지난 메모까지 이어서</small><button class="mini ${S.memoSearch ? 'on' : ''}" data-act="memo-search" title="메모에서 찾기">${I.search}찾기</button><button class="mini" data-act="trash-open" title="지운 메모 되살리기">${I.trash}휴지통</button></h3>
       ${S.memoSearch ? `<div class="msearch">${I.search}<input data-msearch value="${esc(S.memoQ)}" placeholder="지금까지 쓴 메모에서 찾기" autocomplete="off" enterkeyhint="search"><span class="mcount"></span><button class="icon-btn sm" data-act="mhit" data-n="-1" aria-label="위로">▲</button><button class="icon-btn sm" data-act="mhit" data-n="1" aria-label="아래로">▼</button><button class="icon-btn sm" data-act="memo-search" aria-label="닫기">${I.x}</button></div>` : ''}
       ${memoHTML(k, { feed: true })}
     </section>
@@ -523,6 +534,9 @@ function photosHTML(k, n) {
   return `<div class="ph-grid">${n.photos.map((pid) => `<button class="ph" data-act="photo-open" data-id="${pid}" data-date="${k}" data-note="${n.id}"><img data-photo="${pid}" alt=""></button>`).join('')}</div>`;
 }
 
+// "수정됨" — 누르면 예전 내용 보기
+const editedMark = (k, n) => (n.hist?.length ? `<button class="edited" data-act="note-hist" data-date="${k}" data-id="${n.id}" title="이전 내용 보기">수정됨 · 기록 ${n.hist.length}</button>` : '');
+
 function noteHTML(k, n) {
   if (S.editingNote && S.editingNote.id === n.id) {
     return `<li class="note editing">
@@ -530,13 +544,14 @@ function noteHTML(k, n) {
       <div class="row">
         <button class="btn sm danger-text" data-act="note-del" data-date="${k}" data-id="${n.id}">${I.trash}지우기</button>
         <button class="tool" data-act="photo" data-src="pick" data-date="${k}" data-note="${n.id}">${I.img}<span>사진 더하기</span></button>
+        ${n.hist?.length ? `<button class="tool" data-act="note-hist" data-date="${k}" data-id="${n.id}">${I.clock}<span>기록 ${n.hist.length}</span></button>` : ''}
         <span class="grow"></span>
         <button class="btn sm" data-act="note-cancel">취소</button>
         <button class="btn sm primary" data-act="note-update" data-date="${k}" data-id="${n.id}">저장</button>
       </div>${photosHTML(k, n)}</li>`;
   }
   return `<li class="note">
-    <div class="note-meta"><time>${hhmm(n.at)}</time><button class="mini ghost" data-act="note-edit" data-date="${k}" data-id="${n.id}">수정</button></div>
+    <div class="note-meta"><time>${hhmm(n.at)}</time>${editedMark(k, n)}<button class="mini ghost" data-act="note-edit" data-date="${k}" data-id="${n.id}">수정</button></div>
     ${n.text ? `<div class="note-text">${S.memoQ ? hl(n.text, S.memoQ.trim().toLowerCase(), true) : richText(n.text)}</div>` : ''}
     ${photosHTML(k, n)}</li>`;
 }
@@ -801,7 +816,7 @@ function recCardHTML(d, q, f) {
     ${pr.length && f !== 'photo' ? `<ul class="rec-pri">${pr.filter((p) => (f === 'done' ? p.done : true)).map((p) => `<li class="${p.done ? 'done' : ''} ${p.missed ? 'miss' : ''}">${hl(p.text, q)}</li>`).join('')}</ul>` : ''}
     ${tasks.length && f !== 'photo' && f !== 'memo' ? `<ul class="rec-pri rec-tasks">${tasks.map((t) => `<li class="${t.done ? 'done' : ''}">${hl(t.text, q)}</li>`).join('')}</ul>` : ''}
     ${notes.length && f !== 'done' ? `<ul class="notes rec-notes">${notes.map((n) => (S.editingNote?.id === n.id ? noteHTML(k, n) : `<li class="note">
-      <div class="note-meta"><time>${hhmm(n.at)}</time><button class="mini ghost" data-act="note-edit" data-date="${k}" data-id="${n.id}">수정</button></div>
+      <div class="note-meta"><time>${hhmm(n.at)}</time>${editedMark(k, n)}<button class="mini ghost" data-act="note-edit" data-date="${k}" data-id="${n.id}">수정</button></div>
       ${n.text ? `<div class="note-text">${hl(n.text, q, true)}</div>` : ''}${photosHTML(k, n)}</li>`)).join('')}</ul>` : ''}
   </article>`;
 }
@@ -1198,6 +1213,8 @@ function openSettings() {
     <section><h4>백업</h4>
       <p class="muted">모든 기록(사진 포함)을 파일 하나로 내려받아 따로 보관할 수 있어요.</p>
       <div class="row"><button class="btn" data-act="export">${I.down}백업 내려받기</button><button class="btn" data-act="import">백업 불러오기</button></div>
+      <p class="muted">메모는 고칠 때마다 이전 내용이 남고("수정됨"을 누르면 보여요), 지운 메모는 ${TRASH_DAYS}일 동안 휴지통에 있어요.</p>
+      <div class="row"><button class="btn" data-act="trash-open">${I.trash}지운 메모 (휴지통)</button></div>
     </section>
     <section class="muted small">데일리 플래너 v${esc(runningVersion || '-')} · 새 버전이 나오면 앱을 열 때 자동으로 바뀌어요</section>
   </div>`, { cls: 'sheet' });
@@ -1442,13 +1459,57 @@ function saveMemo(k, ta) {
   const text = (ta ? ta.value : getDraft(k)).trim();
   if (!text) { focusEl(ta); return; }
   const inSheet = !!ta?.closest('#overlay');
-  store.addNote(k, text);
+  const n = store.addNote(k, text);
   setDraft(k, '');
   if (ta) ta.value = '';
   render();
   if (inSheet) { ta.blur(); modal?.refresh?.(true); }
   else if (!isPhone()) focusEl($view.querySelector(`[data-memo="${k}"]`));
-  toast('메모를 저장했어요');
+  // 되돌리기: 저장한 메모를 빼고, 쓰던 글을 다시 입력칸으로
+  toast('메모를 저장했어요', () => {
+    store.editDay(k, (d) => { d.notes = d.notes.filter((x) => x.id !== n.id); });
+    setDraft(k, text);
+    render();
+    modal?.refresh?.(true);
+  });
+}
+
+/* 메모 백업: 고치기 전 내용은 hist에, 지운 메모는 그날의 trash에 30일 */
+const noteOf = (k, id) => store.day(k).notes.find((x) => x.id === id);
+
+// 메모 하나를 통째로 예전 상태로 (되돌리기용)
+function putNoteBack(k, snap) {
+  store.editDay(k, (d) => {
+    d.trash = d.trash.filter((x) => x.id !== snap.id);
+    const i = d.notes.findIndex((x) => x.id === snap.id);
+    if (i >= 0) d.notes[i] = structuredClone(snap);
+    else d.notes.push(structuredClone(snap));
+  });
+  render();
+  modal?.refresh?.(true);
+}
+
+// 내용 바꾸기: 바뀌기 전 내용을 이전 기록에 남김
+function setNoteText(d, n, text) {
+  if (n.text === text) return;
+  n.hist = [...(n.hist || []), { text: n.text, at: n.edited || n.at }].slice(-HIST_MAX);
+  n.text = text;
+  n.edited = Date.now();
+}
+
+// 휴지통으로 옮기기 (사진도 함께 보관) + 30일 지난 것은 사진까지 정리
+function trashNote(d, n) {
+  d.notes = d.notes.filter((x) => x.id !== n.id);
+  d.trash = [...d.trash.filter((x) => x.id !== n.id), { ...n, del: Date.now() }];
+  purgeTrashIn(d);
+}
+function purgeTrashIn(d) {
+  const keep = Date.now() - TRASH_DAYS * 86400000;
+  d.trash = d.trash.filter((x) => {
+    if (x.del > keep) return true;
+    x.photos.forEach((pid) => store.deletePhoto(pid));
+    return false;
+  });
 }
 
 // ta: 고치고 있던 바로 그 칸 (오늘·기록 화면 또는 핸드폰 날짜 창)
@@ -1456,22 +1517,106 @@ function updateNote(k, id, ta) {
   ta = ta || document.querySelector('#overlay [data-note-edit]') || $view.querySelector('[data-note-edit]');
   if (!ta) return; // 칸을 못 찾으면 아무것도 바꾸지 않음 (내용이 지워지지 않게)
   const text = ta.value.trim();
+  const before = noteOf(k, id);
+  if (!before) return;
+  const snap = structuredClone(before);
   store.editDay(k, (d) => {
     const n = d.notes.find((x) => x.id === id);
     if (!n) return;
-    n.text = text;
-    if (!n.text && !n.photos.length) d.notes = d.notes.filter((x) => x !== n);
+    if (!text && !n.photos.length) { trashNote(d, n); return; } // 다 지웠으면 휴지통으로
+    setNoteText(d, n, text);
   });
   S.editingNote = null;
   render();
+  if (snap.text !== text) toast(text || snap.photos.length ? '메모를 고쳤어요 · 이전 내용은 "기록"에 있어요' : '메모를 휴지통으로 옮겼어요', () => putNoteBack(k, snap));
 }
 
 function deleteNote(k, id) {
-  const n = store.day(k).notes.find((x) => x.id === id);
-  n?.photos.forEach((pid) => store.deletePhoto(pid));
-  store.editDay(k, (d) => { d.notes = d.notes.filter((x) => x.id !== id); });
+  const before = noteOf(k, id);
+  if (!before) return;
+  const snap = structuredClone(before);
+  store.editDay(k, (d) => { const n = d.notes.find((x) => x.id === id); if (n) trashNote(d, n); });
   S.editingNote = null;
   render();
+  modal?.refresh?.(true);
+  toast(`메모를 휴지통으로 옮겼어요 · ${TRASH_DAYS}일 동안 되살릴 수 있어요`, () => putNoteBack(k, snap));
+}
+
+/* 이전 기록 창: 이 메모의 예전 내용들을 보고, 골라서 되돌리기 */
+function openNoteHistory(k, id) {
+  const n = noteOf(k, id);
+  if (!n) { toast('메모를 찾지 못했어요'); return; }
+  const when = (ts) => `${md(keyOf(new Date(ts)))} ${hhmm(ts)}`;
+  const past = [...(n.hist || [])].map((h, i) => ({ ...h, i })).reverse();
+  openModal(`<div class="nh">
+    <div class="ed-head"><h3>메모 기록</h3><button class="icon-btn" data-act="modal-close" aria-label="닫기">${I.x}</button></div>
+    <p class="muted small">고칠 때마다 전 내용이 남아요 (최근 ${HIST_MAX}개). 고르면 그 내용으로 돌아가고, 지금 내용도 기록에 남아요.</p>
+    <ol class="nh-list">
+      <li class="nh-item now"><div class="nh-meta"><b>지금</b><time>${when(n.edited || n.at)}</time></div><div class="nh-text">${n.text ? richText(n.text) : '<span class="muted">(글 없음)</span>'}</div></li>
+      ${past.map((h) => `<li class="nh-item"><div class="nh-meta"><time>${when(h.at)}</time><button class="btn sm" data-act="note-revert" data-date="${k}" data-id="${id}" data-i="${h.i}">이 내용으로 되돌리기</button></div><div class="nh-text">${h.text ? richText(h.text) : '<span class="muted">(글 없음)</span>'}</div></li>`).join('') || '<li class="empty">아직 고친 적이 없어요</li>'}
+    </ol></div>`, { cls: 'sheet' });
+}
+
+function revertNote(k, id, i) {
+  const before = noteOf(k, id);
+  const h = before?.hist?.[i];
+  if (!h) return;
+  const snap = structuredClone(before);
+  store.editDay(k, (d) => { const n = d.notes.find((x) => x.id === id); if (n) setNoteText(d, n, h.text); });
+  S.editingNote = null;
+  closeModal();
+  render();
+  toast('예전 내용으로 되돌렸어요', () => putNoteBack(k, snap));
+}
+
+/* 휴지통 창: 모든 날의 지운 메모 (최근에 지운 것부터) */
+function trashItems() {
+  const out = [];
+  for (const d of store.days.values()) for (const n of d.trash || []) out.push({ k: d.date, n });
+  return out.sort((a, b) => b.n.del - a.n.del);
+}
+
+function openTrash() {
+  // 30일 지난 것 먼저 정리 (사진 포함)
+  const keep = Date.now() - TRASH_DAYS * 86400000;
+  for (const d of [...store.days.values()]) if ((d.trash || []).some((x) => x.del <= keep)) store.editDay(d.date, purgeTrashIn);
+  const items = trashItems();
+  const left = (del) => Math.max(1, TRASH_DAYS - Math.floor((Date.now() - del) / 86400000));
+  const html = () => `<div class="nh">
+    <div class="ed-head"><h3>휴지통</h3><button class="icon-btn" data-act="modal-close" aria-label="닫기">${I.x}</button></div>
+    <p class="muted small">지운 메모는 ${TRASH_DAYS}일 동안 여기 있어요. 되살리면 원래 날짜로 돌아가요.</p>
+    <ol class="nh-list">${trashItems().map(({ k, n }) => `<li class="nh-item">
+      <div class="nh-meta"><b>${md(k)} (${WD[wdIdx(k)]})</b><time>${hhmm(n.at)}</time><span class="muted small">${left(n.del)}일 남음</span></div>
+      <div class="nh-text">${n.text ? richText(n.text) : ''}${n.photos.length ? `<span class="muted small"> · 사진 ${n.photos.length}장</span>` : ''}</div>
+      <div class="row"><span class="grow"></span><button class="btn sm danger-text" data-act="trash-purge" data-date="${k}" data-id="${n.id}">완전히 지우기</button><button class="btn sm primary" data-act="trash-restore" data-date="${k}" data-id="${n.id}">되살리기</button></div>
+    </li>`).join('') || '<li class="empty">휴지통이 비어 있어요</li>'}</ol></div>`;
+  const wrap = openModal(html(), { cls: 'sheet' });
+  modal.refresh = () => { if (wrap.isConnected) wrap.querySelector('.modal-card').innerHTML = html(); };
+  return items.length;
+}
+
+function restoreNote(k, id) {
+  store.editDay(k, (d) => {
+    const n = d.trash.find((x) => x.id === id);
+    if (!n) return;
+    d.trash = d.trash.filter((x) => x !== n);
+    const { del, ...note } = n;
+    d.notes = [...d.notes.filter((x) => x.id !== id), note];
+  });
+  render();
+  modal?.refresh?.();
+  toast(`${md(k)} 메모를 되살렸어요`);
+}
+
+function purgeNote(k, id) {
+  if (!confirm('이 메모를 완전히 지울까요? 다시 되살릴 수 없어요.')) return;
+  store.editDay(k, (d) => {
+    const n = d.trash.find((x) => x.id === id);
+    if (!n) return;
+    n.photos.forEach((pid) => store.deletePhoto(pid));
+    d.trash = d.trash.filter((x) => x !== n);
+  });
+  modal?.refresh?.();
 }
 
 function scrollToNow() {
@@ -1614,7 +1759,12 @@ function onClick(e) {
     case 'note-edit': S.editingNote = { date: k, id: a.dataset.id }; render({ focus: '[data-note-edit]' }); break;
     case 'note-cancel': S.editingNote = null; render(); break;
     case 'note-update': updateNote(k, a.dataset.id, a.closest('.note')?.querySelector('[data-note-edit]')); break;
-    case 'note-del': if (confirm('이 메모를 지울까요?')) deleteNote(k, a.dataset.id); break;
+    case 'note-del': deleteNote(k, a.dataset.id); break; // 휴지통으로 (되돌리기 가능)
+    case 'note-hist': openNoteHistory(k, a.dataset.id); break;
+    case 'note-revert': revertNote(k, a.dataset.id, +a.dataset.i); break;
+    case 'trash-open': openTrash(); break;
+    case 'trash-restore': restoreNote(k, a.dataset.id); break;
+    case 'trash-purge': purgeNote(k, a.dataset.id); break;
     case 'new-event': openEventEditor({ date: k }); break;
     case 'edit-event':
       if (a.dataset.id.startsWith('g:')) openExtEvent(a.dataset.id, a.dataset.date);

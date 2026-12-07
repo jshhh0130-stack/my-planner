@@ -13,10 +13,23 @@ export function emptyDay(date) {
     priorities: Array.from({ length: PRI_N }, () => ({ text: '', done: false, missed: false })),
     tasks: [],
     notes: [],
+    trash: [], // 지운 메모 (30일 동안 되살릴 수 있음)
     carried: false,
     carryDismissed: false,
     updatedAt: 0,
   };
+}
+
+export const TRASH_DAYS = 30;
+export const HIST_MAX = 30;
+
+// 메모 하나: hist = 고치기 전 내용들 (오래된 것 → 최근 것), edited = 마지막으로 고친 시각
+function normNote(n) {
+  const out = { id: n.id || uid(), text: n.text || '', at: n.at || 0, photos: Array.isArray(n.photos) ? n.photos.filter(Boolean) : [] };
+  const hist = Array.isArray(n.hist) ? n.hist.filter((h) => h && typeof h.text === 'string').map((h) => ({ text: h.text, at: h.at || 0 })) : [];
+  if (hist.length) out.hist = hist.slice(-HIST_MAX);
+  if (n.edited) out.edited = n.edited;
+  return out;
 }
 
 export function normDay(d) {
@@ -31,9 +44,11 @@ export function normDay(d) {
   out.tasks = (Array.isArray(d.tasks) ? d.tasks : [])
     .filter(Boolean)
     .map((t) => ({ id: t.id || uid(), text: t.text || '', done: !!t.done }));
-  out.notes = (Array.isArray(d.notes) ? d.notes : [])
-    .filter(Boolean)
-    .map((n) => ({ id: n.id || uid(), text: n.text || '', at: n.at || 0, photos: Array.isArray(n.photos) ? n.photos.filter(Boolean) : [] }));
+  out.notes = (Array.isArray(d.notes) ? d.notes : []).filter(Boolean).map(normNote);
+  // 30일이 지난 것은 앱이 사진과 함께 정리함 (여기서 버리면 사진이 남음)
+  out.trash = (Array.isArray(d.trash) ? d.trash : [])
+    .filter((n) => n && n.id)
+    .map((n) => ({ ...normNote(n), del: n.del || Date.now() }));
   out.carried = !!d.carried;
   out.carryDismissed = !!d.carryDismissed;
   out.updatedAt = d.updatedAt || 0;
@@ -46,6 +61,7 @@ export function isEmptyDay(d) {
     d.priorities.every((p) => !p.text) &&
     !d.tasks.length &&
     !d.notes.length &&
+    !(d.trash && d.trash.length) &&
     !d.carried &&
     !d.carryDismissed
   );
@@ -107,7 +123,18 @@ export function mergeDays(a, b) {
   const tIds = new Set(out.tasks.map((t) => t.id));
   for (const t of l.tasks) if (!tIds.has(t.id)) out.tasks.push(t);
   const nIds = new Set(out.notes.map((n) => n.id));
-  for (const n of l.notes) if (!nIds.has(n.id)) out.notes.push(n);
+  for (const n of l.notes) {
+    if (!nIds.has(n.id)) { out.notes.push(n); continue; }
+    // 같은 메모를 두 기기에서 고쳤으면, 다른 쪽 내용도 이전 내용으로 남김
+    const o = out.notes.find((x) => x.id === n.id);
+    const seen = new Set([o.text, ...(o.hist || []).map((h) => h.text)]);
+    const add = [...(n.hist || []), { text: n.text, at: n.edited || n.at }].filter((h) => !seen.has(h.text) && seen.add(h.text));
+    if (add.length) o.hist = [...(o.hist || []), ...add].sort((x, y) => x.at - y.at).slice(-HIST_MAX);
+  }
+  const tIds2 = new Set(out.trash.map((n) => n.id));
+  for (const n of l.trash) if (!tIds2.has(n.id)) out.trash.push(n);
+  const gone = new Set(out.trash.map((n) => n.id));
+  out.notes = out.notes.filter((n) => !gone.has(n.id));
   out.notes.sort((x, y) => x.at - y.at);
   out.carried = out.carried || l.carried;
   out.carryDismissed = out.carryDismissed || l.carryDismissed;
