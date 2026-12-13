@@ -917,9 +917,33 @@ function openEventEditor(o = {}) {
     if (!f.forever.checked) st.pick = 'end';
     edSync(f);
   });
-  f.start.addEventListener('change', () => edSync(f));
+  f._ps = f.start.value; // 바꾸기 전 시작 시각 (끝을 같이 옮기는 데 씀)
+  const onStart = () => { edShiftEnd(f); edSync(f); };
+  f.start.addEventListener('input', onStart);
+  f.start.addEventListener('change', onStart);
   f.end.addEventListener('change', () => edSync(f));
   if (!ex && !isPhone()) f.title.focus();
+}
+
+// 시작 시각을 바꾸면 끝 시각도 같은 만큼 옮김 (일정 길이 그대로, 구글 캘린더처럼)
+function edShiftEnd(f) {
+  const ns = f.start.value;
+  const ps = f._ps;
+  if (!ns || ns === ps) return;
+  f._ps = ns;
+  if (!ps || !f.end.value) return;
+  const st = f._st;
+  const rep = st.rep !== 'none';
+  const days = rep ? 0 : Math.max(0, dayDiff(st.sd, st.ed));
+  let e = toMin(f.end.value);
+  if (!days && e === 0 && toMin(ps) > 0) e = 1440; // 같은 날 00:00 = 자정에 끝
+  let dur = days * 1440 + e - toMin(ps);
+  if (dur <= 0) dur = 60;
+  let end = toMin(ns) + dur;
+  if (rep) end = Math.min(end, 1440); // 반복 일정은 그날 자정까지
+  const extra = Math.floor((end - 1) / 1440); // 끝이 다음 날로 넘어가면 끝 날짜도
+  if (!rep) st.ed = addDays(st.sd, extra);
+  f.end.value = fromMin(end - extra * 1440 === 1440 ? 0 : end - extra * 1440);
 }
 
 function repOccurs(st, k) {
